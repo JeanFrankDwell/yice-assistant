@@ -184,7 +184,10 @@ def live_payload(db, scope, state, advice, observed, risk, deny=(), abandoned=()
              f'[CONSTRAINTS] lock={_text(locked)} watch={_names(advice.selection.get("watch_ids", ()))} '
              f'deny={_names(refs.hero(id) for id in sorted(deny))} abandoned={_names(refs.hero(id) for id in sorted(abandoned))}',
              f'[LOCAL] {advice.headline}']
-    if econ and econ.reason and econ.reason not in advice.headline:
+    if turn := advice.live_intel.get('turn'):
+        lines[-1] = '[LOCAL] ' + ' · '.join(dict.fromkeys(filter(None, (
+            turn['hint'], turn['action'], turn['detail'], turn['board'], turn['warning']))))
+    elif econ and econ.reason and econ.reason not in advice.headline:
         lines.append(econ.reason)
     if econ and econ.keep_gold:
         lines.append(f'stop_gold={econ.keep_gold}')

@@ -326,7 +326,9 @@ export interface Advice {
         augment_stats: { name: string; source: 'dataj' | 'maomi'; stage: string; comp_id: string; cohort: string;
             avg_placement: number; top4_rate: number; first_place_rate: number; sample_count: number }[];
         tempo_profiles: { source_id: string; source_url: string; name: string; author: string; notes: Record<string, string> }[];
-        builds?: { rank: number; sample_count: number; units: string[]; owned: string[];
+        turn?: { action: string; detail: string; board: string; hint: string; warning: string };
+        carousel_list?: { item: string; reason: string }[];
+        builds?: { level: number; rank: number; sample_count: number; units: string[]; owned: string[]; extras?: string[];
             avg_placement: number | null; win_rate: number | null }[];
         augment_offer?: { best_slot: number; reroll_order: number[]; headline: string;
             economy_picks: number; board_gap: number | null;
@@ -350,7 +352,7 @@ export interface Advice {
     }[];
     board: BoardPlan | null;
     locked: boolean;
-    comp_status: '探索' | '过渡' | '定型' | '锁定' | '关注' | null;
+    comp_status: '动态推荐' | '探索' | '过渡' | '定型' | '锁定' | '关注' | null;
     switch_reason: string | null;
     stage: string | null;
     phase: Phase;
@@ -371,6 +373,8 @@ export interface Advice {
         seen_carry: number;
         owned_copies: number;
         why: string[];
+        traits?: string[];
+        roster?: { name: string; cost: number; role: string; items: string[]; owned: boolean }[];
         why_parts?: { kind: 'shop' | 'strategy'; text: string }[];
         missing: string[];
     }[];

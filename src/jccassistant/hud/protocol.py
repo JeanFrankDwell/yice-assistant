@@ -83,6 +83,8 @@ def _top_hint(state, advice) -> str:
         return f'强化选 {name}' if name else ''
     if state.phase != Phase.PLANNING:
         return ''
+    if turn := advice.live_intel.get('turn'):
+        return turn['hint']
     decision = advice.econ
     if decision:
         if decision.action is EconAction.LEVEL and decision.xp_buys:
@@ -119,8 +121,11 @@ def render_frame(state, advice, observation: MatchObservation, mode: HudMode, re
     if mode == HudMode.CAROUSEL:
         choices = advice.carousel
         best = choices[0] if choices else None
-        return {**base, 'title': '选秀',
-                'top_hint': f'{best["priority"]} · {best["hero"]} + {best["item"]}' if best else '',
+        shopping = advice.live_intel.get('carousel_list', [])
+        hint = '优先找 ' + ' / '.join(row['item'] for row in shopping) if shopping else ''
+        if best:
+            hint = '首选 ' + ' + '.join(filter(None, (best['hero'], best['item'])))
+        return {**base, 'title': '选秀', 'top_hint': hint,
                 'panel': {'choices': choices, 'observed_count': len(state.carousel_targets)}}
 
     if mode == HudMode.ROLL_DOWN_MINIMAL:
@@ -156,5 +161,5 @@ def render_frame(state, advice, observation: MatchObservation, mode: HudMode, re
     if plan.notes:
         reason = plan.notes[0]
     return {**base, 'title': action, 'panel': {'reason': reason, 'vital': hp,
-            'third_line': plan.unlock or plan.position or scout_hint, 'unlock': bool(plan.unlock), 'opponents': lobby,
+            'third_line': plan.unlock or plan.position, 'unlock': bool(plan.unlock), 'opponents': lobby,
             'routes': [asdict(route) for route in plan.routes]}}

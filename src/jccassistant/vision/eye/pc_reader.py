@@ -8,6 +8,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
 from jccassistant.core.models import Phase, Player
+from jccassistant.core.rules import load_rules
 from jccassistant.vision.eye.digits import read_digits
 from jccassistant.vision.eye.image import crop, load_regions
 from jccassistant.vision.eye.items import ItemCatalog, ItemReader
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
 PROFILE = Path(__file__).with_name('profiles') / 'pc_16_9.json'
 AUGMENT_ROUNDS = {'2-1', '3-2', '4-2'}
+CAROUSEL_BANNER = ('选秀', '选择英雄', '选择弈子', '共享征召')
 COMBAT_BANNER = ('战斗', '对手', '对阵')
 PASSIVE_SCOUT_INTERVAL = 1.5
 ROUND = re.compile(r'([1-9])\s*[-－—–·]?\s*([1-7])')
@@ -58,6 +60,7 @@ def _pair(lines, maximum):
 class PcReader:
     def __init__(self, db, profile: Path = PROFILE):
         self.db = db
+        self.carousel_rounds = set(load_rules(db.season_id).carousel_rounds)
         self.regions = load_regions(str(profile))
         self.dictionary = Dictionary.from_db(db)
         self.equipment_catalog = {'season': db.season_id, 'patch': db.game_version}
@@ -166,7 +169,7 @@ class PcReader:
     def _screen_phase(self, stage, banner, shop_visible, selection_open):
         if selection_open:
             return Phase.AUGMENT
-        if '选秀' in banner or '选择英雄' in banner:
+        if any(word in banner for word in CAROUSEL_BANNER):
             return Phase.CAROUSEL
         if any(word in banner for word in COMBAT_BANNER):
             return Phase.COMBAT
@@ -174,6 +177,8 @@ class PcReader:
             return Phase.PVE
         if '备战' in banner or '准备' in banner:
             return Phase.PLANNING
+        if stage in self.carousel_rounds and not shop_visible:
+            return Phase.CAROUSEL
         if stage == self._stage and self._phase in (Phase.COMBAT, Phase.CAROUSEL, Phase.PVE):
             return self._phase
         return Phase.PLANNING if shop_visible else Phase.UNKNOWN
@@ -214,8 +219,13 @@ class PcReader:
         arena = self.regions['arena']
         for unit in self.board_reader._units(image, arena):
             hero = self.db.hero(unit.name) if unit.source == 'reference' else None
-            if hero and len(unit.items) == 1 and (item_id := unit.items[0].get('id')) in self.db.items:
-                choices.append({'hero_id': hero.id, 'item_id': item_id})
+            if len(unit.items) == 1 and (item_id := unit.items[0].get('id')) in self.db.items:
+                choices.append({'hero_id': hero.id if hero and hero.in_pool else '', 'item_id': item_id})
+        paired = {choice['item_id'] for choice in choices}
+        for item_id in self.items.carousel_icons(image, arena):
+            item = self.db.items.get(item_id)
+            if item and item_id not in paired and item.kind not in ('通用道具', '消耗品', '特殊消耗品'):
+                choices.append({'hero_id': '', 'item_id': item_id})
         return choices
 
     def read(self, image: np.ndarray, *, cursor: tuple[float, float] | None = None) -> dict[str, Any]:
@@ -229,12 +239,19 @@ class PcReader:
         buttons = ' '.join(line.text for line in self._lines('shop_buttons') if line.conf >= .70)
         shop_visible = '购买经验' in buttons or '刷新' in buttons
         augment_open = ('强化符文' in banner or '选择一个' in banner) and '已选' not in banner
-        round_banner = any(word in banner for word in ('选秀', '选择英雄', '野怪', '备战', '准备阶段', *COMBAT_BANNER))
+        round_banner = any(word in banner for word in (*CAROUSEL_BANNER, '野怪', '备战', '准备阶段', *COMBAT_BANNER))
+        if not stage and self._stage and any(word in banner for word in CAROUSEL_BANNER):
+            major, minor = self._stage.split('-')
+            following = f'{major}-{int(minor) + 1}'
+            if self._phase == Phase.CAROUSEL:
+                stage = self._stage
+            elif following in self.carousel_rounds:
+                stage = following
         options = []
         if augment_open or stage in AUGMENT_ROUNDS:
             regions += self._scan(image, ('augment_cards',))
             options = self._augments()
-        if not stage or not (level is not None or shop_visible or augment_open or round_banner or len(options) >= 2):
+        if not stage or not (stage in self.carousel_rounds or level is not None or shop_visible or augment_open or round_banner or len(options) >= 2):
             self._stage, self._phase = None, Phase.UNKNOWN
             self._seen_traits.clear()
             self.units_seen = {'board': [], 'bench': []}
@@ -244,7 +261,7 @@ class PcReader:
 
         chosen_match = re.search(r'(?:已选择|已选定|已选中)\s*[:：]?\s*(.+)$', banner)
         chosen_augment = chosen_match[1].strip() if chosen_match else None
-        phase = self._screen_phase(stage, banner, shop_visible or level is not None,
+        phase = self._screen_phase(stage, banner, shop_visible or (level is not None and stage not in self.carousel_rounds),
                                    '已选' not in banner and (augment_open or len(options) >= 2))
         if self._last_stage and stage[0] == '1' and self._last_stage[0] > '1':
             self.board_reader.clear()
@@ -255,18 +272,23 @@ class PcReader:
         if stage != self._last_stage:
             self._passive_reads.clear()
         self._last_stage = stage
-        if phase == Phase.CAROUSEL:
-            self._stage, self._phase = stage, phase
-            return {'stage': stage, 'phase': phase.value, '_scene': phase.value,
-                    'carousel_targets': self._carousel_targets(image), 'units_stale': True, 'players_stale': True,
-                    '_equipment_catalog': self.equipment_catalog,
-                    '_ocr_regions': regions, '_ocr_ms': round((perf_counter() - started) * 1000, 1)}
-        regions += self._scan(image, ('gold', 'xp', 'odds', 'shop', 'traits', 'board_count', 'players') if phase == Phase.PLANNING
+        regions += self._scan(image, ('players',) if phase == Phase.CAROUSEL
+                              else ('gold', 'xp', 'odds', 'shop', 'traits', 'board_count', 'players') if phase == Phase.PLANNING
                               else ('gold', 'xp', 'odds', 'shop', 'players') if phase == Phase.AUGMENT
                               else ('gold', 'xp', 'odds', 'shop'))
         _, player_lines = player_rows([line for line in self._lines('players') if line.conf >= .78])
         region = self.regions['players']
         players = [{**player, 'y': region.y + y * region.h} for player, y in player_lines]
+        own = [player['hp'] for player in players if player.get('self')]
+        health_visible = (phase in (Phase.PLANNING, Phase.AUGMENT, Phase.CAROUSEL)
+                          and 2 <= len(players) <= 8 and len(own) == 1)
+        if phase == Phase.CAROUSEL:
+            self._stage, self._phase = stage, phase
+            return {'stage': stage, 'phase': phase.value, '_scene': phase.value,
+                    'hp': own[0] if health_visible else None, 'players': players if health_visible else [],
+                    'carousel_targets': self._carousel_targets(image), 'units_stale': True,
+                    'players_stale': not health_visible, '_equipment_catalog': self.equipment_catalog,
+                    '_ocr_regions': regions, '_ocr_ms': round((perf_counter() - started) * 1000, 1)}
         scoreboard = [Player(row.get('name'), row['hp'], bool(row.get('self')), y=row['y']) for row in players]
         if phase in (Phase.PLANNING, Phase.AUGMENT) and players:
             viewed = viewed_player(image, scoreboard)
@@ -292,8 +314,6 @@ class PcReader:
                 image, stage, slots, gold, shop_visible or any(slots), traits,
                 board_count[0] if board_count else None, selected,
                 {unit['name'] for unit in confirmed}, cursor if selected else None)
-        own = [player['hp'] for player in players if player.get('self')]
-        health_visible = phase in (Phase.PLANNING, Phase.AUGMENT) and 2 <= len(players) <= 8 and len(own) == 1
         evidence = {}
         if phase == Phase.PLANNING and health_visible:
             counts = Counter(player.name for player in scoreboard if player.name)

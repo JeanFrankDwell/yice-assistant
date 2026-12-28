@@ -191,8 +191,8 @@ class GameState:
                            if isinstance(d.get("augments_taken"), list) else [],
             carousel_targets=tuple(CarouselTarget(choice['hero_id'], choice['item_id'])
                                    for choice in (d.get('carousel_targets') or ()) if isinstance(choice, dict)
-                                   and all(isinstance(choice.get(key), str) and choice[key]
-                                           for key in ('hero_id', 'item_id'))),
+                                   and isinstance(choice.get('hero_id'), str)
+                                   and isinstance(choice.get('item_id'), str) and choice['item_id']),
             opponent=dict(d["opponent"]) if isinstance(d.get("opponent"), dict) else None,
             placement=d.get("placement"),
             bench=[Unit(u.get("name") or "?", int(u.get("star") or 1), "bench", slot=u.get("slot"),

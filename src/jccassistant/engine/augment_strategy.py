@@ -69,7 +69,9 @@ def evaluate_offer(state, advice, db, config, vital: PlayerVitalState, stats, *,
         info = augments.classify(name, db)
         econ, combat, item = _axes(info)
         result = base * sum(axis * weight for axis, weight in zip((econ, combat, item), multipliers))
-        reasons = []
+        situation, details = augments.situation_score(info, profile)
+        result += 20 * (situation - .5)
+        reasons = details if situation != .5 else []
         if state.stage == '2-1' and not advice.locked and ('trait' in info['category'] or 'hero' in info['category']):
             result += config['direction_bonus']
             reasons.append('可确立转职或专属路线')

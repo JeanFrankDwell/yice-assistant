@@ -138,7 +138,10 @@ class PcChat:
         if state.gold is not None:
             anchor += f' · {state.gold} 金'
         local = advice.headline
-        if advice.econ and advice.econ.reason not in local:
+        if plan := advice.live_intel.get('turn'):
+            local = '\n'.join(dict.fromkeys(filter(None, (
+                plan['hint'], plan['action'], plan['detail'], plan['board'], plan['warning']))))
+        elif advice.econ and advice.econ.reason not in local:
             local = '\n'.join(filter(None, (local, advice.econ.reason)))
         turn = ChatTurn(f'{self.session}.{self._sequence}', scope, anchor, question, local)
         self.turns.append(turn)

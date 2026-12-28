@@ -437,6 +437,43 @@ class ItemReader:
         self.last_ms = (time.perf_counter() - start) * 1000
         return found
 
+    def carousel_icons(self, image: np.ndarray, arena: Region) -> list[str]:
+        """Search square item art in the wheel itself, independently of health bars."""
+        if not self.catalog.loaded:
+            return []
+        x0, y0, x1, y1 = arena.px(image)
+        view = image[y0:y1, x0:x1]
+        if not view.size:
+            return []
+        scale = image.shape[1] / 1280
+        edges = cv2.Canny(cv2.cvtColor(view, cv2.COLOR_BGR2GRAY), 45, 125)
+        closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        contours = [contour for mask in (edges, closed)
+                    for contour in cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]]
+        boxes = set()
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if not (14 * scale <= w <= 54 * scale and .86 * w <= h <= 1.15 * w):
+                continue
+            if cv2.contourArea(contour) < .64 * w * h:
+                continue
+            boxes.add((x, y, w, h))
+        if not boxes:
+            return []
+        # Tight and framed crops share one catalogue comparison. Require both
+        # strong similarity and a clear margin over the second-best item.
+        boxes = sorted(boxes, key=lambda box: -box[2])[:96]
+        vectors = np.stack([icon_vector(view[y+offset:y+h, x+offset:x+w], inset)
+                            for x, y, w, h in boxes for offset in (0, 1) for inset in (0., .05, .09, .13)])
+        scores = cv2.gemm(vectors, self.catalog.matrix, 1, None, 0, flags=cv2.GEMM_2_T)
+        matches = scores.reshape(len(boxes), 8, -1).max(axis=1)
+        found = []
+        for row in matches:
+            match = self._credible(row, .81, .10)
+            if match and not match.get('removes_equipment'):
+                found.append(match['id'])
+        return list(dict.fromkeys(found))
+
     def _pc_worn(self, image, bar):
         found = []
         for slot, score, rect, aligned in _pc_equipped_frames(image, bar):

@@ -266,3 +266,36 @@ def test_unit_detail_binds_only_a_stable_chess_piece_at_the_cursor(monkeypatch, 
     assert b['board'][1]['name'].startswith('?')
     assert tracker.labels[0]['source'] == 'panel_cursor'
     assert not references.path.exists()
+
+
+def test_pc_carousel_without_banner_or_hero(pc_scene, monkeypatch):
+    sight = SimpleNamespace(name=None, source=None, items=[{'id': '1001'}])
+    monkeypatch.setattr(pc_scene.board_reader, '_units', lambda *_: [sight])
+    pc_scene.lines = {'stage/0': [_line('3-4')]}
+    game = GameState.from_dict(pc_scene.read(board_frame()))
+    assert game.phase == Phase.CAROUSEL
+    assert [(t.hero_id, t.item_id) for t in game.carousel_targets] == [('', '1001')]
+    pc_scene.lines = {'banner/0': [_line('选择弈子')]}
+    assert pc_scene.read(board_frame())['stage'] == '3-4'
+    assert pc_scene._screen_phase('3-4', '战斗', False, False) == Phase.COMBAT
+    assert pc_scene._screen_phase('3-4', '准备阶段', True, False) == Phase.PLANNING
+
+
+def test_carousel_direct_icon_and_fresh_health(pc_scene, monkeypatch):
+    from jccassistant.vision.eye.items import icon_vector
+
+    pc_scene.lines['stage/0'] = [_line('3-4')]
+    pc_scene.lines['banner/0'] = [_line('选秀')]
+    pc_scene.lines['players/0'][0] = _line('23')
+    monkeypatch.setattr(pc_scene.board_reader, '_units', lambda *_: [])
+    art = np.random.default_rng(7).integers(0, 160, (26, 26, 3), dtype=np.uint8)
+    catalog = pc_scene.items.catalog
+    catalog.matrix = np.stack([icon_vector(art, 0)])
+    catalog.loaded = [dict(id='1001', name='暴风大剑')]
+    image = board_frame()
+    image[300:330, 450:480] = 240
+    image[302:328, 452:478] = art
+    result = pc_scene.read(image)
+    assert result['hp'] == 23
+    assert result['carousel_targets'] == [dict(hero_id='', item_id='1001')]
+    assert pc_scene.read(board_frame())['carousel_targets'] == []

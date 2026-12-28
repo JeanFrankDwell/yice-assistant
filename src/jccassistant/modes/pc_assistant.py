@@ -13,11 +13,12 @@ from jccassistant.core.models import GameState, Phase
 from jccassistant.core.paths import var_dir
 from jccassistant.engine.advisor import Advice
 from jccassistant.engine.match_observations import MatchObservations
-from jccassistant.engine.pc_carousel import carousel_choices
+from jccassistant.engine.pc_carousel import carousel_choices, carousel_list, recent_plan
 from jccassistant.engine.pc_coach import PcCoach
+from jccassistant.engine.pc_decisions import turn_plan
 from jccassistant.engine.pc_prompt import season_key
 from jccassistant.engine.pc_intel import enrich
-from jccassistant.engine.scout import ScoutShot
+from jccassistant.engine.scout import ScoutShot, round_index
 from jccassistant.hud.protocol import render_frame
 from jccassistant.hud.state_machine import HudMode, PcHudStateMachine
 from jccassistant.modes.base import Mode
@@ -34,6 +35,7 @@ class PcAssistantMode(Mode):
 
     def __init__(self, ctx, sink, *, replay=None, record=False):
         super().__init__(ctx, sink)
+        self.tracker.live = True
         self.replay = ReplayProvider(replay, ctx.settings.vision.replay_interval_ms / 1000, loop=False) if replay else None
         self.record_path = None
         if self.replay:
@@ -241,11 +243,19 @@ class PcAssistantMode(Mode):
                 advice.targets = []
             advice.live_intel = enrich(state, advice, self.ctx.db, self.ctx.rules, self.observation, self.coach.scoring,
                                        priors=self.coach.priors())
-            if state.phase == Phase.CAROUSEL:
-                if self._last_own and self._last_own[0] == season_key(self.ctx):
-                    advice.carousel = carousel_choices(state, self.ctx.db, self._last_own[1:])
-            elif state.phase == Phase.PLANNING and not state.viewing:
+            if state.phase == Phase.PLANNING and not state.viewing:
+                advice.live_intel['turn'] = turn_plan(state, advice, self.ctx.rules, self.ctx.db)
                 self._last_own = (season_key(self.ctx), state, advice)
+            upcoming = any(round_index(stage) == (round_index(state.stage) or 0) + 1
+                           for stage in self.ctx.rules.carousel_rounds)
+            if not state.viewing and (state.phase == Phase.CAROUSEL or
+                                      upcoming and state.phase in (Phase.PLANNING, Phase.COMBAT, Phase.PVE)):
+                previous = None
+                if self._last_own and self._last_own[0] == season_key(self.ctx):
+                    previous = recent_plan(state, self._last_own[1:])
+                advice.live_intel['carousel_list'] = carousel_list(self.ctx.db, previous, state.hp)
+                if state.phase == Phase.CAROUSEL:
+                    advice.carousel = carousel_choices(state, self.ctx.db, previous)
             manual = None
             while not self._rolldown_requests.empty():
                 manual = self._rolldown_requests.get_nowait()

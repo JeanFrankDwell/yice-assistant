@@ -250,6 +250,14 @@ class HeuristicAdvisor:
                                        for cell in adv.board.cells]
             adv.items = {h.name: list(h.items) for h in target.comp.heroes if h.items and (h.is_carry or h.is_subcarry)}
 
+        transition = ()
+        if observed is not None:
+            from jccassistant.engine.pc_intel import current_builds
+            builds = current_builds(state, target, self.db)
+            adv.live_intel['builds'] = builds
+            if builds and builds[0]['sample_count'] >= 50 and state.phase == Phase.PLANNING:
+                transition = builds[0]['units']
+
         # 海克斯
         if state.phase == Phase.AUGMENT and state.augments:
             adv.augment_situation = augments.situation(state, adv, self.db)
@@ -283,9 +291,10 @@ class HeuristicAdvisor:
 
         # 商店
         if state.shop_open:
-            adv.buys = self._buys(state, target, adv.econ)
+            adv.buys = self._buys(state, target, adv.econ, transition=transition)
             if selection is not None:
                 allowed_heroes = {h.name for c in matcher.comps for h in c.heroes}
+                allowed_heroes.update(transition)
                 adv.buys = [buy for buy in adv.buys if buy.name in allowed_heroes]
         adv.sells = self._sells(state, target, adv.buys, watch_ids)
         adv.notes += self._notes(state, target)
@@ -309,7 +318,7 @@ class HeuristicAdvisor:
             return 2
         return star
 
-    def _buys(self, state: GameState, target: CompMatch | None, econ: economy.EconDecision) -> list[BuyAdvice]:
+    def _buys(self, state: GameState, target: CompMatch | None, econ: economy.EconDecision, *, transition=()) -> list[BuyAdvice]:
         """买卡建议。只推荐有理由的卡：目标阵容卡、能直接升星的卡；前期再加上和羁绊相关的对子、补场上空位的过渡卡。"""
         owned = state.owned_copies()
         wanted = {}
@@ -343,6 +352,8 @@ class HeuristicAdvisor:
                 out.append(BuyAdvice(i, s.name, cost, reason + ("，可合成" if have in (2, 8) else ""), pr))
             elif have in (2, 8):
                 out.append(BuyAdvice(i, s.name, cost, "买了直接升星", 2.5))
+            elif s.name in transition and not have:
+                out.append(BuyAdvice(i, s.name, cost, "当前人口过渡卡", 1.5))
             elif early and have >= 1 and fits:
                 out.append(BuyAdvice(i, s.name, cost, f"凑对子（{'、'.join(fits)}）", 1.2))
             elif early and board_free and cost <= 3:
@@ -363,6 +374,8 @@ class HeuristicAdvisor:
                    for name in {b.name for b in out}}
         for b in out:
             if b.name in goals and copies_needed(owned.get(b.name, 0), goals[b.name]) == 0:
+                continue
+            if b.reason == "当前人口过渡卡" and owned[b.name]:
                 continue
             must = b.priority >= 3
             limit = gold if must else gold - keep

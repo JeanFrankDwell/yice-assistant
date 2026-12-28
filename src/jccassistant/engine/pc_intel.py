@@ -8,21 +8,42 @@ from statistics import median
 from jccassistant.engine.augment_strategy import evaluate_offer
 
 
-def _current_builds(state, target, db):
-    if not target or state.level is None or target.comp.source != 'dataj':
+def current_builds(state, target, db):
+    level = state.level or (state.board_count[1] if state.board_count else None)
+    if not target or not level:
         return []
     owned = {unit.name for unit in state.units if unit.known}
     matches = []
-    for build in db.comp_builds(target.comp.id):
+    for build in (db.comp_builds(target.comp.id) if target.comp.source == 'dataj' else []):
         details = build['details']
-        if (build['people'] != state.level or (build['sample_count'] or 0) < 50
+        if (build['people'] != level or not build['sample_count']
                 or details.get('version') != target.comp.game_version):
             continue
         names = [unit['name'] for unit in build['heroes'] if unit['name']]
-        matches.append({'rank': build['rank'], 'sample_count': build['sample_count'], 'units': names,
+        if len(names) != level:
+            continue
+        matches.append({'level': level, 'rank': build['rank'], 'sample_count': build['sample_count'], 'units': names,
                         'owned': [name for name in names if name in owned],
                         'avg_placement': details.get('avg_placement'), 'win_rate': build['win_rate']})
-    return sorted(matches, key=lambda row: (-len(row['owned']), row['rank']))[:2]
+    if matches:
+        return sorted(matches, key=lambda row: (row['sample_count'] < 50, -len(row['owned']), row['rank']))[:2]
+    # No statistical build. Show an attainable subset, clearly marked as an estimate.
+    heroes = sorted(target.comp.heroes, key=lambda h: (h.name not in owned, h.cost, -h.weight))
+    names = list(dict.fromkeys(h.name for h in heroes))[:level]
+    # Fill open slots with owned or affordable synergy units, excluding conditional unlocks.
+    extras = []
+    if len(names) < level:
+        traits = set(target.comp.traits[:3])
+        for name in names:
+            if hero := db.hero(name):
+                traits.update(hero.traits)
+        pool = [hero for hero in db.pool_heroes() if hero.name not in names
+                and (hero.name in owned or not hero.unlock_conditions)]
+        pool.sort(key=lambda h: (h.name not in owned, -len(traits.intersection(h.traits)), h.cost, h.name))
+        extras = list(dict.fromkeys(h.name for h in pool))[:level - len(names)]
+        names.extend(extras)
+    return [{'level': level, 'rank': 1, 'sample_count': 0, 'units': names, 'extras': extras,
+             'owned': [n for n in names if n in owned], 'avg_placement': None, 'win_rate': None}] if names else []
 
 
 def _board_gap(advice, db, observed):
@@ -64,13 +85,14 @@ def enrich(state, advice, db, rules, observation, mode, *, priors=None):
                            pool_rows=pool_rows, board_gap=_board_gap(advice, db, observation) if names else None,
                            mode=mode, priors=priors)
     if offer:
-        best_name = next(slot.name for slot in offer.slots if slot.index == offer.best_slot)
+        if offer.best_slot not in offer.reroll_order:
+            best_name = next(slot.name for slot in offer.slots if slot.index == offer.best_slot)
         advice.headline = offer.headline
         for option, slot in zip(sorted(advice.augments, key=lambda option: option.index), offer.slots):
             option.reason = slot.reason
     elif chosen and len(names) == 3:
         rule = {option.name: option.score for option in advice.augments}
-        best = min(chosen.values(), key=lambda row: (row['avg_placement'], -rule[row['name']]))
+        best = max(chosen.values(), key=lambda row: rule[row['name']] - .1 * row['avg_placement'])
         advice.headline = f"强化选 {best['name']}"
         best_name = best['name']
         advice.notes.append(f"{'阵容内' if best['comp_id'] else '全局'}同口径统计，{best['sample_count']} 个样本")
@@ -81,6 +103,6 @@ def enrich(state, advice, db, rules, observation, mode, *, priors=None):
     advice.comps = advice.comps[:3]
     guides = [row for row in db.tempo_profiles if target and row['comp_id'] == target.comp.id]
     return {'patch': db.game_version, 'augment_stats': rows, 'tempo_profiles': guides,
-            'comp_id': comp_id, 'augment_pick': best_name, 'builds': _current_builds(state, target, db),
+            'comp_id': comp_id, 'augment_pick': best_name, 'builds': advice.live_intel.get('builds', []),
             'augment_scope': next(iter(chosen.values())) if chosen else None,
             'augment_offer': asdict(offer) if offer else None}

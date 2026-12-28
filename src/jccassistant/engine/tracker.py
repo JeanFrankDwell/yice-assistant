@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from jccassistant.core.models import GameState
+from jccassistant.core.models import GameState, Phase
 from jccassistant.engine.comps import CompMatch, CompMatcher
 from jccassistant.engine.shopstats import ShopStats
 from jccassistant.engine.odds import PoolState
@@ -17,10 +17,13 @@ SETTLE_FIT = 0.5
 
 
 class CompTracker:
-    def __init__(self):
+    def __init__(self, *, live=False):
+        self.live = live
         self.reset()
 
     def reset(self) -> None:
+        self._live_switch = None
+        self._last_board: GameState | None = None
         self.round: str | None = None
         self.target_id: str | None = None
         self.candidate_ids: list[str] = []
@@ -47,7 +50,18 @@ class CompTracker:
             stats['augments_taken'] = augments_taken
         lock_changed = lock_id != self._lock_id
         new_round = bool(state.stage and state.stage != self.round)
-        if not new_round and not lock_changed and not watch_changed and self.target_id:
+        live = self.live and not lock_id and not watched
+        if self.live and (state.viewing or state.phase in (Phase.SPECTATE, Phase.CAROUSEL)):
+            # Neither the opponent nor the wheel supplies evidence for changing our route.
+            if self._last_board is not None:
+                state = self._last_board
+            if self.target_id and not lock_changed and not watch_changed:
+                matches = matcher.match_ids(state, self.candidate_ids, **stats)
+                if matches and matches[0].comp.id == self.target_id:
+                    return self._mark_lock(matches, lock_id)
+        elif self.live and state.phase == Phase.PLANNING:
+            self._last_board = state
+        if not live and not new_round and not lock_changed and not watch_changed and self.target_id:
             matches = matcher.match_ids(state, self.candidate_ids, **stats)
             if self.status == '关注' and any(m.comp.id == self.target_id for m in matches):
                 return self._watch_candidates(matches, matcher, advance=False)
@@ -55,6 +69,8 @@ class CompTracker:
                 return self._mark_lock(matches, lock_id)
             # 数据重载后目标已消失：按首次评估重来。
 
+        if live:
+            stats['live'] = True
         matches = matcher.match(state, top=None, **stats)
         by_id = {m.comp.id: m for m in matches}
         if self.target_id is not None and self.target_id not in by_id:
@@ -83,6 +99,25 @@ class CompTracker:
                                                 advance=new_round and not lock_changed and not watch_changed)
             target = candidates[0]
             self.status = '关注'
+        elif live:
+            # Only retain a near tie to avoid switching on every shop refresh.
+            best = matches[0]
+            if new_round or lock_changed or watch_changed:
+                self._live_switch = None
+            # A shop refresh alone should not undo an established board.
+            margin = .065 if target.fit >= .35 else .025
+            if lock_changed or watch_changed or best.score - target.score >= margin:
+                if best is not target and not lock_changed and not watch_changed:
+                    evidence = [s for s in best.why if s.startswith(('装备契合', '纹章', '已有', '羁绊', '商店有'))]
+                    evidence.extend(s for s in target.why if '家拿着' in s or '家在玩' in s)
+                    reason = ' · '.join(evidence[:3]) or '综合契合度更高'
+                    self._live_switch = f'{target.name} → {best.name} · {reason}'
+                target = best
+            self.switch_reason = self._live_switch
+            self.status = '动态推荐'
+            candidates = [target] + [m for m in matches if m is not target][:2]
+            self.settled = False
+            self.lead.clear()
         else:
             challenger = next((m for m in matches if m.comp.id != target.comp.id), None)
             if not self.settled and stage < (2, 1):
@@ -117,10 +152,12 @@ class CompTracker:
                 self.status = "定型"
                 candidates = [target]
 
+        changed = self.target_id != target.comp.id
         self.target_id = target.comp.id
         self.candidate_ids = [m.comp.id for m in candidates]
         watch_note = '｜关注 ' + '、'.join(by_id[cid].name for cid in watched if cid in by_id) if watched else ''
-        log.info("回合 %s｜状态 %s｜目标 %s｜候选 %s｜切换：%s｜提示：%s%s",
+        report = log.info if new_round or changed or lock_changed or watch_changed else log.debug
+        report("回合 %s｜状态 %s｜目标 %s｜候选 %s｜切换：%s｜提示：%s%s",
                  self.round or "?", self.status, target.name, "、".join(m.name for m in candidates),
                  self.switch_reason or "无", self.hint or "无", watch_note)
         return self._mark_lock(candidates, lock_id)

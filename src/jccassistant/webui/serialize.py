@@ -185,6 +185,11 @@ def advice(adv) -> dict:
         'target': {'id': target.comp.id, 'name': target.name, 'tier': target.comp.tier} if target else None,
         'comps': [{'id': match.comp.id, 'name': match.name, 'tier': match.comp.tier,
                    'avg_placement': match.comp.avg_placement, 'fit': match.fit,
+                   **({'traits': list(match.comp.traits),
+                       'roster': [{'name': h.name, 'cost': h.cost, 'items': list(h.items),
+                                   'role': '主C' if h.is_carry else '副C' if h.is_subcarry else '核心' if h.is_core else '',
+                                   'owned': h in match.owned} for h in match.comp.heroes]}
+                      if adv.live_intel else {}),
                    'seen': match.seen, 'seen_carry': match.seen_carry, 'owned_copies': match.owned_copies,
                    'why': [why for why in match.why if '均名' not in why],
                    'why_parts': [{'kind': 'shop' if why.startswith('商店有 ') else 'strategy', 'text': why}

@@ -47,8 +47,9 @@ class CompMatcher:
 
     def match(self, state: GameState, top: int | None = 5,
               locked_id: str | None = None, shop_stats: ShopStats | None = None,
-              pool: PoolState | None = None, augments_taken: list[str] | None = None) -> list[CompMatch]:
-        results = self._score_comps(state, self.comps, shop_stats, pool, augments_taken)
+              pool: PoolState | None = None, augments_taken: list[str] | None = None,
+              *, live=False) -> list[CompMatch]:
+        results = self._score_comps(state, self.comps, shop_stats, pool, augments_taken, live=live)
         for m in results:
             if locked_id and m.comp.id == locked_id:
                 m.score += 10  # 一次性建议中，用户锁定的阵容永远排第一
@@ -63,7 +64,7 @@ class CompMatcher:
         return self._score_comps(state, [by_id[cid] for cid in ids if cid in by_id], shop_stats, pool, augments_taken)
 
     def _score_comps(self, state: GameState, comps: list[Comp], shop_stats: ShopStats | None = None,
-                     pool: PoolState | None = None, augments_taken: list[str] | None = None) -> list[CompMatch]:
+                     pool: PoolState | None = None, augments_taken: list[str] | None = None, *, live=False) -> list[CompMatch]:
         owned = state.owned_copies()
         shop = {n for n in state.shop_names if n} if state.shop_open else set()
         units = len(state.units)
@@ -77,14 +78,21 @@ class CompMatcher:
         for comp in comps:
             if not comp.heroes:
                 continue
-            m = self._score(comp, owned, shop, traits, fit_weight, pool)
+            m = self._score(comp, owned, shop, traits, fit_weight, pool, live=live)
             if inventory is not None:
                 fit, matched = items.item_fit(comp, inventory, self.db)
-                m.score += (.12 if (state.stage_tuple or (1, 1)) < (3, 1) else .06) * fit
+                m.score += (.42 if live else .12 if (state.stage_tuple or (1, 1)) < (3, 1) else .06) * fit
                 if matched:
                     m.why.append('装备契合：' + '、'.join(matched))
+                elif live and inventory.components:
+                    # A lone component is weaker evidence than a completed recipe.
+                    parts = {part for name in items.wishlist(comp) for part in items.recipe(name, self.db)}
+                    useful = sorted(parts.intersection(inventory.components))
+                    if useful:
+                        m.score += .055
+                        m.why.append('可用散件：' + '、'.join(useful))
                 emblems = [name for name, trait in inventory.emblems if trait in comp.traits[:3]]
-                m.score += min(len(emblems) * .04, .08)
+                m.score += min(len(emblems), 2) * (.15 if live else .04)
                 m.why.extend('纹章 ' + name for name in dict.fromkeys(emblems))
             augment_stats = {a.name: a for a in comp.augments}
             for name in dict.fromkeys(augments_taken or []):
@@ -102,7 +110,7 @@ class CompMatcher:
 
     @staticmethod
     def _score(comp: Comp, owned: Counter[str], shop: set[str], traits: dict[str, int],
-               fit_weight: float, pool: PoolState | None = None) -> CompMatch:
+               fit_weight: float, pool: PoolState | None = None, *, live=False) -> CompMatch:
         total_w = sum(h.weight for h in comp.heroes)
         got_w = 0.0
         owned_h, missing = [], []
@@ -126,6 +134,9 @@ class CompMatcher:
         strength = _strength(comp)
         # 均名统计先验影响契合折扣，不读取资料评级。
         score = fit_weight * fit * (0.4 + 0.6 * strength) + (1 - fit_weight) * strength + shop_bonus
+        if live:
+            # Keep patch strength secondary to the current board and equipment.
+            score = .16 * strength + .72 * fit + shop_bonus
         missing.sort(key=lambda h: -h.weight)
 
         why = []

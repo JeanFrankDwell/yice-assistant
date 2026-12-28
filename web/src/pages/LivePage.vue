@@ -99,7 +99,7 @@ const xpProgress = computed(() => state.value?.xp && state.value.xp[1] > 0 ? fra
 const headline = computed(() => headlineSummary(advice.value));
 const buyHeadline = computed(() => purchaseHeadline(advice.value));
 const aiText = computed(() => visibleAiText(advice.value, state.value));
-const compTones = { '探索': 'gray', '过渡': 'orange', '定型': 'green', '锁定': 'blue', '关注': 'purple' } as const;
+const compTones = { '动态推荐': 'blue', '探索': 'gray', '过渡': 'orange', '定型': 'green', '锁定': 'blue', '关注': 'purple' } as const;
 function fraction(value: unknown) {
     return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 }
